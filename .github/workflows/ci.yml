@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Python ${{ matrix.python }}
+    # ubuntu-latest is 26.04, which does not yet provide Python 3.9 builds.
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e '.[dev]'
+      - name: Lint
+        run: ruff check . && ruff format --check .
+      - name: Tests
+        run: pytest --cov=distributor_order_sim
+      - name: Demo and matrix (reference clients must pass)
+        run: |
+          distributor-order-sim demo
+          distributor-order-sim run --markdown "$RUNNER_TEMP/report.md" --json "$RUNNER_TEMP/report.json"
+      - name: The careless example client must be rejected
+        run: |
+          if distributor-order-sim run --client examples/naive_client.py:make_client --protocol rest; then
+            echo "the harness accepted a client that orders twice" >&2
+            exit 1
+          fi
+
+  package:
+    name: Package build (no upload)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - run: uv build -o dist
+      - run: uvx twine check --strict dist/*
+      - name: Install the wheel in a clean venv and run it
+        run: |
+          uv venv "$RUNNER_TEMP/venv"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/*.whl
+          "$RUNNER_TEMP/venv/bin/distributor-order-sim" --version
+          "$RUNNER_TEMP/venv/bin/distributor-order-sim" demo
